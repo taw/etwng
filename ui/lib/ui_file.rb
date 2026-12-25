@@ -25,6 +25,9 @@ class String
 end
 
 class UiFile
+  # Versions of Rome 2 and Attila files on which the names in known() were checked
+  CHECKED_VERSIONS = [*77..79, *83..86, *90..97]
+
   def initialize(path, output_path)
     @path = path
     @output_path = output_path
@@ -136,14 +139,19 @@ private
     @data[16,4] == "root" or @data[32,4] == "root"
   end
 
+  # Name of a field, taken from the game. In versions where nobody checked it, it's still a guess
+  def known(name, guess="#{name}?")
+    CHECKED_VERSIONS.include?(@version) ? name : guess
+  end
+
   def convert_u!(comment=nil)
     out_with_comment! "<u>#{get_u}</u>", comment
   end
 
-  def convert_id!
+  def convert_id!(comment=nil)
     v4 = lookahead(4).bytes.map{|x| "%02x" % x}.join(" ")
     v = get_u
-    out! "<u>#{v}</u><!-- ID (#{v4}) -->"
+    out_with_comment! "<u>#{v}</u><!-- ID (#{v4}) -->", comment
     if @version >= 126
       convert_uuid!
     end
@@ -264,6 +272,16 @@ private
     end
   end
 
+  # In animation frames red comes first, unlike in all other colors
+  def convert_rgba!
+    tag! "color" do
+      convert_byte! known("R", "B")
+      convert_byte! "G"
+      convert_byte! known("B", "R")
+      convert_byte! "A"
+    end
+  end
+
   def convert_array!(type)
     count = get_u
     raise "#{type} array element count of #{count} impossibly high" if count > 0xffff
@@ -285,7 +303,7 @@ private
           convert_bgra!
         end
         if @version >= 78
-          convert_bool!
+          convert_bool! known("can use 1 bit alpha")
         end
       end
     end
@@ -345,13 +363,15 @@ private
 
         convert_unicode! "state text"
         convert_unicode! "tooltip"
-        convert_i! "text xsize?"
-        convert_i! "text ysize?"
-        convert_i! "text xalign?"
-        convert_i! "text yalign?"
+        convert_i! known("text horizontal align (0 top, 1 bottom, 2 left, 3 right, 4 center)")
+        convert_i! known("text vertical align (0 top, 1 bottom, 2 left, 3 right, 4 center)")
+        convert_i! known("focus type (0 none, 1 active, 2 ?)")
+        convert_i! known("text horizontal behavior (0 split by character, 1 split by word, 2 never split, 3 resize string)")
 
-        convert_bool! "text behavior?"
-        convert_unicode! "text label?"
+        # In v77-v97 text vertical behavior is really one int.
+        # It's 1 in every file checked, so its bytes look like: true, empty string, false
+        convert_bool! known("text vertical behavior, byte 1 of 4 (0 use scrollbar, 1 shrink font)", "text behavior?")
+        convert_unicode! known("text vertical behavior, bytes 2 and 3 of 4", "text label?")
 
         if @version >= 116
           convert_unicode! "localization id"
@@ -362,25 +382,25 @@ private
             convert_s!
           end
         else
-          convert_bool_false! "state stuff 3?"
-          convert_bool! "state stuff 4?"
+          convert_bool_false! known("text vertical behavior, byte 4 of 4", "state stuff 3?")
+          convert_bool! known("text localized")
           convert_unicode! "localization id"
           convert_unicode! "tooltip id"
 
           if @version >= 90
-            convert_s! "state stuff before font?"
+            convert_s! known("blocked animations")
           end
         end
 
         if @version >= 27
           convert_s! "font"
         end
-        convert_i! "font size? line height?"
-        convert_i! "font leading?"
-        convert_i! "font tracking?"
+        convert_i! known("font size")
+        convert_i! known("font leading")
+        convert_i! known("font tracking")
 
         if @version >= 74
-          convert_bgra!
+          convert_bgra! known("font color")
         end
 
         if @version >= 43
@@ -388,27 +408,27 @@ private
         end
 
         if @version >= 86
-          convert_i! "left ?"
-          convert_i! "right ?"
-          convert_i! "top ?"
-          convert_i! "bottom ?"
+          convert_i! known("text offset left")
+          convert_i! known("text offset right")
+          convert_i! known("text offset top")
+          convert_i! known("text offset bottom")
         else
-          convert_ix! "x ?"
-          convert_ix! "y ?"
+          convert_ix! known("text offset x (from the right if aligned right, else from the left)")
+          convert_ix! known("text offset y (from the bottom if aligned bottom, else from the top)")
         end
 
-        convert_i!
+        convert_i! known(@version >= 90 ? "4 bools: interactive, disabled, pixel collision, image dock 9 patch" : "ignored by Attila", nil)
         if @version >= 90
           # no more flags
         elsif @version >= 83
-          convert_bool!
-          convert_bool!
-          convert_bool!
-          convert_bool!
+          convert_bool! known("interactive")
+          convert_bool! known("disabled")
+          convert_bool! known("pixel collision")
+          convert_bool! known("image dock 9 patch")
         elsif @version >= 29
-          convert_bool!
-          convert_bool!
-          convert_bool!
+          convert_bool! known("interactive")
+          convert_bool! known("disabled")
+          convert_bool! known("pixel collision")
         elsif @version >= 27
           convert_bool!
           convert_bool!
@@ -445,9 +465,9 @@ private
         out_ofs! "image use list"
         convert_image_uses!
 
-        # something mouse related???
-        convert_i!
-        convert_i!
+        # only for the state editor
+        convert_i! known("editor position x")
+        convert_i! known("editor position y")
 
         if @version < 74
           convert_transitions!
@@ -487,10 +507,10 @@ private
   def convert_mouse_state_data!
     convert_array! "mouse_state_data" do
       tag! "mouse_state_datapoint" do
-        convert_id!
-        convert_s!
-        convert_s!
-        convert_s!
+        convert_id! known("component id")
+        convert_s! known("animation")
+        convert_s! known("state")
+        convert_s! known("property")
       end
     end
   end
@@ -498,10 +518,14 @@ private
   def convert_mouse_states!
     convert_array! "mouse_states" do
       tag! "mouse_state" do
-        convert_i! "type"
-        convert_id!
-        convert_i!
-        convert_i!
+        if @version >= 79
+          convert_i! known("type (0 mouse on, 1 mouse off, 2 left down, 3 left up, 4 right down, 5 right up, 6 middle down, 7 middle up, 8 left release, 9 right release, 10 middle release, 11 wheel pull, 12 wheel push)", "type")
+        else
+          convert_i! "type"
+        end
+        convert_id! known("target state id")
+        convert_i! known("transition time")
+        convert_i! known("interpolation property mask (1 color, 2 position, 4 size, 8 shader vars, 16 rotation, 32 image, 64 opacity, 128 text color and shader vars)")
         out_ofs! "mouse nested stuff starts"
         convert_mouse_state_data!
       end
@@ -529,7 +553,7 @@ private
   def convert_image_uses!
     convert_array! "image_uses" do
       tag! "image_use" do
-        convert_id!
+        convert_id! known("image id")
         convert_u! "x offset"
         convert_u! "y offset"
         convert_u! "x size"
@@ -541,19 +565,19 @@ private
 
         # Up to this point, this works for 74+ too
         out_ofs! "less decoded part of image_use follows"
-        convert_bool! "tiled?"
-        convert_bool! "flipped x?"
-        convert_bool! "flipped y?"
-        convert_i! "dock position (0-9)?"
+        convert_bool! known("tiled")
+        convert_bool! known("flipped x")
+        convert_bool! known("flipped y")
+        convert_i! known("dock position (0 none, 1-9 TL TC TR CL C CR BL BC BR, 10-18 same with _EXT)")
         if @version >= 77 # or sth
-          convert_i! "dock offset x?"
-          convert_i! "dock offset y?"
+          convert_i! known("dock offset x")
+          convert_i! known("dock offset y")
         end
-        convert_bool! "stretch x?"
-        convert_bool! "stretch y?"
+        convert_bool! known("can resize width")
+        convert_bool! known("can resize height")
         convert_angle! "rotation angle"
-        convert_flt! "rotation pivot x?"
-        convert_flt! "rotation pivot y?"
+        convert_flt! known("rotation pivot x")
+        convert_flt! known("rotation pivot y")
         if @version >= 74
           if @version >= 103
             convert_flt! "rotation axis x?"
@@ -562,16 +586,16 @@ private
             convert_s! "shader name"
           else
             convert_s! "shader name"
-            convert_flt! "rotation axis x?"
-            convert_flt! "rotation axis y?"
-            convert_flt! "rotation axis z?"
-            convert_i_zero!
+            convert_flt! known("shader var x")
+            convert_flt! known("shader var y")
+            convert_flt! known("shader var z")
+            convert_i_zero! known("shader var w")
           end
 
           # There is extra stuff here :-(
           out_ofs! "extra stuff?"
           if @version <= 77
-            convert_bool! "extra image use stuff?"
+            convert_bool! known("ignored by Attila")
           end
           if @version >= 103
             convert_flt! "shader var?"
@@ -580,13 +604,13 @@ private
             convert_flt! "shader var?"
           end
           if @version >= 92
-            convert_flt! "margin top?"
-            convert_flt! "margin right?"
-            convert_flt! "margin bottom?"
-            convert_flt! "margin left?"
+            convert_flt! known("margin top")
+            convert_flt! known("margin right")
+            convert_flt! known("margin bottom")
+            convert_flt! known("margin left")
           else
-            convert_flt! "margin top-bottom?"
-            convert_flt! "margin left-right?"
+            convert_flt! known("margin left and right")
+            convert_flt! known("margin top and bottom")
           end
           if @version >= 125
             convert_bool!
@@ -610,10 +634,10 @@ private
     convert_array! "anim_attrs" do
       tag! "anim_attr" do
         out_ofs! "anim attr start"
-        convert_id!
-        convert_s! "animation?"
-        convert_s! "state?"
-        convert_s! "property?"
+        convert_id! known("component id")
+        convert_s! known("animation")
+        convert_s! known("state")
+        convert_s! known("property")
         out_ofs! "anim attr done"
       end
     end
@@ -649,30 +673,30 @@ private
           convert_sound!
         end
 
-        convert_flt! "x offset?"
-        convert_flt! "y offset?"
-        convert_i! "x size?"
-        convert_i! "y size?"
-        convert_bgra!
-        convert_flt! "shader vars?"
-        convert_flt! "shader vars?"
-        convert_flt! "shader vars?"
-        convert_flt! "shader vars?"
-        convert_flt! "rotation angle?"
-        convert_i! "image index 1?"
-        convert_i! "image index 2?"
+        convert_flt! known("x offset")
+        convert_flt! known("y offset")
+        convert_i! known("x size")
+        convert_i! known("y size")
+        convert_rgba!
+        convert_flt! known("shader var x")
+        convert_flt! known("shader var y")
+        convert_flt! known("shader var z")
+        convert_flt! known("shader var w")
+        convert_flt! known("rotation angle")
+        convert_i! known("image index 1")
+        convert_i! known("image index 2")
         if @version >= 113
           convert_flt! "font scale?"
         end
-        convert_i! "interpolation time?"
-        convert_i! "interpolation property mask?"
-        convert_flt! "easing weight?"
-        convert_s! "easing curve?"
+        convert_i! known("interpolation time")
+        convert_i! known("interpolation property mask (1 color, 2 position, 4 size, 8 shader vars, 16 rotation, 32 image, 64 opacity)")
+        convert_flt! known("easing weight")
+        convert_s! known("easing curve")
         convert_anim_attrs!
 
         out_ofs! "end of anim stuff"
         if @version >= 90
-          convert_bool! "is movement absolute?"
+          convert_bool! known("is movement absolute")
         end
 
         if @version >= 104
@@ -699,12 +723,12 @@ private
     convert_array! "funcs" do
       tag! "func" do
         convert_s! "name"
-        convert_bool! "propagate?"
-        convert_bool! "make noninteractive?"
+        convert_bool! known("propagate")
+        convert_bool! known("make noninteractive")
         convert_anims!
         out_ofs! "end of func"
         if @version >= 91 and @version < 100
-          convert_s!
+          convert_s! known("sound category")
         end
         if @version >= 113
           convert_s!
@@ -728,7 +752,7 @@ private
     tag! "models" do
       out! "<!-- this is very poorly decoded part -->"
       out_ofs! "model"
-      convert_s!
+      convert_s! known("environment file")
       if @version == 74
         header_size = 37
       elsif @version == 84 or @version == 85 or @version == 86
@@ -748,19 +772,19 @@ private
       out! "<i>#{model_count}</i><!-- model count -->"
       model_count.times do
         tag! "model" do
-          convert_s! "mesh path?"
-          convert_s! "mesh name?"
+          convert_s! known("model file")
+          convert_s! known("model id")
           if @version <= 77
             convert_data! 21, "some model data or anim header or sth"
           elsif @version == 84 or @version == 85 or @version == 86
-            convert_data! 29, "some model data or anim header or sth"
+            convert_data! 29, known("byte 1: visible, rest ignored by Attila", "some model data or anim header or sth")
           else
-            convert_data! 1, "some model data or anim header or sth"
+            convert_data! 1, known("visible", "some model data or anim header or sth")
           end
-          convert_ix! "anim count or something?" # assume 1, crashes otherwise
-          convert_s! "anim name?"
-          convert_s! "anim path?"
-          convert_data! 4, "rest of anim stuff or sth"
+          convert_ix! known("animation count") # assume 1, crashes otherwise
+          convert_s! known("skeleton type")
+          convert_s! known("animation file")
+          convert_data! 4, known("facial animation count", "rest of anim stuff or sth")
           out_ofs! "end of model data"
         end
       end
@@ -772,7 +796,7 @@ private
       convert_id!
       convert_s! "title"
       if @version >= 43
-        convert_s! "title2"
+        convert_s! known("title2 (callback id)", "title2")
       end
 
       if @version >= 100 and @version < 113
@@ -800,34 +824,50 @@ private
       convert_i! "x offset"
       convert_i! "y offset"
 
+      flags = [
+        "allow horizontal resize",
+        "allow vertical resize",
+        "moveable, byte 1 of 4 (0 no, 1 XP style, 2 Win7 style)",
+        "moveable, byte 2 of 4",
+        "moveable, byte 3 of 4",
+        "moveable, byte 4 of 4",
+        "visible",
+        "clip children",
+        "clip images to component",
+        "use global clicks",
+        "render when dragged",
+        "tooltips localized",
+      ]
+      flags.unshift("ignored by Attila") if @version < 90
+
       (1..12).each do |i|
         case i
         when 3
-          convert_byte! "uientry flag #{i}"
+          convert_byte! known(flags[i-1], "uientry flag #{i}")
         else
-          convert_bool! "uientry flag #{i}"
+          convert_bool! known(flags[i-1], "uientry flag #{i}")
         end
       end
-      convert_bool! if @version < 90
+      convert_bool! known(flags[12]) if @version < 90
 
       convert_unicode! "tooltip text"
       convert_unicode! "tooltip id"
 
-      convert_ix! "docking?"
+      convert_ix! known("docking (0 none, 1-9 TL TC TR CL C CR BL BC BR, 10-18 same with _EXT)")
       if @version >= 77
-        convert_ix! "docking x?"
-        convert_ix! "docking y?"
+        convert_ix! known("docking offset x")
+        convert_ix! known("docking offset y")
       end
 
-      convert_bool!
+      convert_bool! known("render last on focused")
       convert_i! "default state id"
 
       convert_image_list!
 
-      convert_ix! "mask image?"
+      convert_ix! known("mask image id")
 
       if @version < 110
-        convert_i!
+        convert_i! known("draw mode (0 normal, 1 unscaled, 2 fit to screen)")
       end
 
       if @version >= 126
@@ -841,7 +881,7 @@ private
       end
 
       convert_properties!
-      convert_i! "priority?"
+      convert_i! known("priority")
       out_ofs! "before number of funcs?"
       convert_funcs!
 
@@ -855,33 +895,33 @@ private
 
       out_ofs! "additional data ends here?"
 
-      convert_s! "end of uientry 1?"
-      convert_s! "end of uientry 2?"
+      convert_s! known("sound category")
+      convert_s! known("layout transition")
 
       out_ofs! "end_of_uientry data 3"
 
       if get_bool
-        out! "<yes /><!-- has some extra data (just below) -->"
+        out! "<yes /><!-- #{known("has text group", "has some extra data")} (just below) -->"
         convert_array! "array" do
-          convert_flt!
+          convert_flt! known("component id (int, shown as float)")
         end
       else
-        out! "<no /><!-- has some extra data (section skipped) -->"
+        out! "<no /><!-- #{known("has text group", "has some extra data")} (section skipped) -->"
       end
 
       if @version == 97
         has_extra_data = get_bool
         if has_extra_data
-          out! "<yes /><!-- has some extra v97 data (just below) -->"
-          convert_i! "extra int 1?"
+          out! "<yes /><!-- has controller focus group (just below) -->"
+          convert_i! "priority"
           convert_array! "array" do
-            convert_ix!
+            convert_ix! "component id"
           end
         else
-          out! "<no /><!-- has some extra v97 data (section skipped) -->"
+          out! "<no /><!-- has controller focus group (section skipped) -->"
         end
 
-        convert_ix! "uientry id reference maybe?"
+        convert_ix! "child of controller focus group (id)"
       end
 
       has_model = get_bool
@@ -894,14 +934,14 @@ private
 
       # This version mix...
       if @version <= 84 and @version != 77 and @version != 78
-        convert_bool! "end of uientry flag 5A?"
+        convert_bool! known("update when not visible")
       else
-        convert_bool! "end of uientry flag 5B?"
-        convert_bool! "end of uientry flag 6B?"
+        convert_bool! known(@version <= 78 ? "ignored by Attila" : "update when not visible")
+        convert_bool! known(@version <= 78 ? "update when not visible" : "aspect ratio locked")
       end
 
       if @version >= 94
-        convert_bool!
+        convert_bool! known("relative resize")
       end
 
       if @version >= 113
@@ -992,20 +1032,20 @@ private
       tag! "additional_data", type: type do
         if type == "List" or type == "HorizontalList"
           count = get_u
-          out!("<i>#{count}</i><!-- count data points -->") # generally 0-5
+          out!("<i>#{count}</i><!-- count #{known("column widths", "data points")} -->") # generally 0-5
           count.times do
-            convert_flt! "data point"
+            convert_flt! known("column width")
           end
-          convert_i! "mystery1"     # generally -2 to 5, but one 130
-          convert_i! "mystery2"     # generally 0-2
-          convert_bool! "mystery3"
-          convert_i! "mystery4"     # generally 1-10
+          convert_i! known("spacing x")     # generally -2 to 5, but one 130
+          convert_i! known("spacing y")     # generally 0-2
+          convert_bool! known("match font sizes")
+          convert_i! known("items per row")     # generally 1-10
           if @version >= 54 and @version != 77
-            convert_bool! "mystery5"
+            convert_bool! known("size to content")
           end
           if @version >= 96
-            convert_bool! "mystery6"
-            convert_i! "mystery7"
+            convert_bool! known("autocalc rows")
+            convert_i! known("margin")
           end
           if @version == 101
             convert_ix! "mystery8"
@@ -1043,8 +1083,8 @@ private
           convert_array! "table" do
             convert_array! "row" do
               tag! "col" do
-                5.times do
-                  convert_flt! "data point"
+                ["width", "height", "component id (int, shown as float)", "margin x", "margin y"].each do |name|
+                  convert_flt! known(name)
                 end
               end
             end
